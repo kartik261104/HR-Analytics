@@ -1,0 +1,6 @@
+{
+  "name": "Meridian HR Analytics",
+  "description": "A subscription-oriented HR analytics workspace for workforce composition, attendance, performance, attrition, salary governance, and controlled reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
