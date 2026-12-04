@@ -5,9 +5,13 @@
   "type": "module",
   "description": "Production-ready MERN backend modular monolith for Meridian HR Analytics Dashboard",
   "main": "src/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "build": "node --check src/server.js",
     "test": "node --test tests/**/*.test.js"
   },
   "dependencies": {
