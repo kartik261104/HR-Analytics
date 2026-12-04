@@ -24,6 +24,7 @@ import {
   DEPARTMENT_SCALE_STATS,
   REPORTING_PERIODS,
 } from '../../data/hrMockData';
+import { apiClient } from '../../api/client';
 import { downloadCSVFile } from '../../utils/formatting';
 import { UnauthorizedStatePanel } from '../ui/StateViews';
 
@@ -49,7 +50,7 @@ export function ReportsScreen({
   simulationMode: ScreenSimulationMode;
   onSavePreset: (preset: Omit<ReportPreset, 'id' | 'createdAt'>) => void;
   onDeletePreset: (id: string) => void;
-  onRequestExport: (job: Omit<ExportJob, 'id' | 'requestedAt'>) => void;
+  onRequestExport: (job: Omit<ExportJob, 'id' | 'requestedAt'>) => Promise<ExportJob | void> | void;
   onRetryExport: (jobId: string) => void;
   onLogDeniedExport: (reason: string) => void;
   onNavigate: (screen: ScreenId) => void;
@@ -122,7 +123,7 @@ export function ReportsScreen({
           ];
         });
 
-  const handleGenerateExport = () => {
+  const handleGenerateExport = async () => {
     setFeedbackMsg(null);
 
     if (simulationMode === 'offline') {
@@ -159,7 +160,7 @@ export function ReportsScreen({
     }
 
     if (simulateTimeout) {
-      onRequestExport({
+      await onRequestExport({
         tenantId: tenant.id,
         moduleLabel: moduleLabels[selectedModule] ?? selectedModule,
         periodLabel: activePeriod.shortLabel,
@@ -178,7 +179,7 @@ export function ReportsScreen({
       return;
     }
 
-    onRequestExport({
+    const createdJob = await onRequestExport({
       tenantId: tenant.id,
       moduleLabel: moduleLabels[selectedModule] ?? selectedModule,
       periodLabel: activePeriod.shortLabel,
@@ -189,6 +190,22 @@ export function ReportsScreen({
       rowCount: previewRows.length,
       dataFreshnessAt: tenant.lastRefreshedAt,
     });
+
+    if (createdJob && createdJob.id) {
+      try {
+        await apiClient.downloadExport(
+          createdJob.id,
+          `Meridian_${selectedModule}_${effectiveDept.replace(/\s+/g, '_')}_${activePeriod.id}.${format.toLowerCase()}`
+        );
+        setFeedbackMsg({
+          type: 'success',
+          text: `Export completed (${format}) with ${createdJob.rowCount} authorized rows and embedded freshness metadata.`,
+        });
+        return;
+      } catch {
+        // Fallback to client CSV below if download stream fails
+      }
+    }
 
     // Trigger real browser CSV download with required FR-REP-03 metadata header
     const csvRows: string[][] = [
@@ -591,14 +608,22 @@ export function ReportsScreen({
                         ) : (
                           <button
                             type="button"
-                            onClick={() =>
-                              downloadCSVFile(`Meridian_${job.id}.csv`, [
-                                ['Export ID', job.id],
-                                ['Module', job.moduleLabel],
-                                ['Scope', job.departmentScope],
-                                ['Freshness', job.dataFreshnessAt],
-                              ])
-                            }
+                            onClick={async () => {
+                              try {
+                                await apiClient.downloadExport(
+                                  job.id,
+                                  `Meridian_${job.id}.${job.format.toLowerCase()}`
+                                );
+                                return;
+                              } catch {
+                                downloadCSVFile(`Meridian_${job.id}.csv`, [
+                                  ['Export ID', job.id],
+                                  ['Module', job.moduleLabel],
+                                  ['Scope', job.departmentScope],
+                                  ['Freshness', job.dataFreshnessAt],
+                                ]);
+                              }
+                            }}
                             className="text-slate-700 hover:text-slate-900 font-medium whitespace-nowrap"
                           >
                             Re-download

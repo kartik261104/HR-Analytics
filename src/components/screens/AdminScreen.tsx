@@ -29,7 +29,7 @@ export function AdminScreen({
     role: UserRole;
     departmentScope: string | null;
     hasSalaryPermission: boolean;
-  }) => { ok: boolean; message: string };
+  }) => Promise<{ ok: boolean; message: string }> | { ok: boolean; message: string };
   onUpdateUserPermissions: (
     userId: string,
     updates: Partial<WorkspaceUser>
@@ -67,9 +67,9 @@ export function AdminScreen({
       (auditOutcomeFilter === 'All' || a.outcome === auditOutcomeFilter)
   );
 
-  const handleInviteSubmit = (e: React.FormEvent) => {
+  const handleInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = onInviteUser({
+    const res = await onInviteUser({
       name: inviteName.trim(),
       email: inviteEmail.trim(),
       role: inviteRole,

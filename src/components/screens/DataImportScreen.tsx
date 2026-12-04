@@ -6,6 +6,7 @@ import {
   XCircle,
   RefreshCw,
 } from 'lucide-react';
+import { ApiClientError, apiClient } from '../../api/client';
 import {
   ImportJob,
   ImportRowIssue,
@@ -79,6 +80,29 @@ export function DataImportScreen({
         text: 'File exceeds the 15 MB upload limit (FR-DATA-01). Split into smaller batches.',
       });
       return;
+    }
+
+    try {
+      const res = await apiClient.uploadImportFile(file, datasetType);
+      setActiveJobId(res.job.id);
+      if (res.idempotentHit) {
+        setNotice({
+          type: 'warning',
+          text: `Duplicate submission detected (${file.name}). Returning existing job ${res.job.id} without creating duplicate records (FR-DATA-04).`,
+        });
+        return;
+      }
+      onAddImportJob(res.job);
+      setNotice({
+        type: res.job.status === 'Published' ? 'success' : res.job.status === 'Accepted Partial' ? 'warning' : 'error',
+        text: `Validation finished: ${res.job.acceptedRows} accepted, ${res.job.rejectedRows} rejected, ${res.job.duplicateRows} duplicate, ${res.job.warningRows} warnings.`,
+      });
+      return;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status !== 502 && err.status !== 504) {
+        setNotice({ type: 'error', text: err.message });
+        return;
+      }
     }
 
     // Check duplicate submission idempotency (FR-DATA-04)
@@ -222,8 +246,41 @@ export function DataImportScreen({
     });
   };
 
-  const runScenario = (scenario: 'valid' | 'mixed' | 'missing_cols' | 'duplicate_job') => {
+  const runScenario = async (scenario: 'valid' | 'mixed' | 'missing_cols' | 'duplicate_job') => {
     setNotice(null);
+
+    try {
+      const res = await apiClient.runImportScenario(scenario, datasetType);
+      setActiveJobId(res.job.id);
+      if (res.idempotentHit) {
+        setNotice({
+          type: 'warning',
+          text: `Idempotency check: Job "${res.job.fileName}" (${res.job.fileHash}) was already submitted. Returning existing status without creating duplicate records (FR-DATA-04).`,
+        });
+        return;
+      }
+      onAddImportJob(res.job);
+      setNotice({
+        type:
+          res.job.status === 'Published'
+            ? 'success'
+            : res.job.status === 'Accepted Partial'
+            ? 'warning'
+            : 'error',
+        text:
+          res.job.status === 'Published'
+            ? `All ${res.job.acceptedRows} records passed validation and were published.`
+            : res.job.status === 'Accepted Partial'
+            ? `Validation complete: ${res.job.acceptedRows} accepted, ${res.job.rejectedRows} rejected, ${res.job.duplicateRows} duplicates, ${res.job.warningRows} warnings.`
+            : 'Import rejected: missing required columns.',
+      });
+      return;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status !== 502 && err.status !== 504) {
+        setNotice({ type: 'error', text: err.message });
+        return;
+      }
+    }
 
     if (scenario === 'duplicate_job' && activeJob) {
       setNotice({

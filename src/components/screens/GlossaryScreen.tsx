@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Search, LifeBuoy, CheckCircle2 } from 'lucide-react';
+import { apiClient } from '../../api/client';
 import { MetricGlossaryEntry, TenantWorkspace, WorkspaceUser } from '../../types/hr';
 
 export function GlossaryScreen({
@@ -33,10 +34,19 @@ export function GlossaryScreen({
     return true;
   });
 
-  const handleSupportSubmit = (e: React.FormEvent) => {
+  const handleSupportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supportSubject.trim() || !supportDesc.trim()) return;
-    setTicketId(`SUP-${Math.floor(10000 + Math.random() * 89999)}`);
+    try {
+      const res = await apiClient.submitSupportTicket({
+        subject: supportSubject.trim(),
+        module: supportModule,
+        description: supportDesc.trim(),
+      });
+      setTicketId(res.ticket.ticketNumber);
+    } catch {
+      setTicketId(`SUP-${Math.floor(10000 + Math.random() * 89999)}`);
+    }
     setSupportSubject('');
     setSupportDesc('');
   };

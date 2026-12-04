@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ApiClientError, apiClient, getStoredToken, setStoredToken } from './api/client';
 import {
   AuditEvent,
   EmployeeRecord,
@@ -11,7 +12,6 @@ import {
   ScreenSimulationMode,
   SubscriptionStatus,
   TenantWorkspace,
-  UserRole,
   WorkspaceUser,
 } from './types/hr';
 import {
@@ -55,7 +55,10 @@ function nowIST(): string {
 export default function App() {
   const [tenants, setTenants] = useState<TenantWorkspace[]>(INITIAL_TENANTS);
   const [users, setUsers] = useState<WorkspaceUser[]>(INITIAL_USERS);
-  const [employees] = useState<EmployeeRecord[]>([...SAHYADRI_EMPLOYEES, ...BANDRA_EMPLOYEES]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([
+    ...SAHYADRI_EMPLOYEES,
+    ...BANDRA_EMPLOYEES,
+  ]);
   const [importJobs, setImportJobs] = useState<ImportJob[]>(INITIAL_IMPORT_JOBS);
   const [presets, setPresets] = useState<ReportPreset[]>(INITIAL_REPORT_PRESETS);
   const [exportJobs, setExportJobs] = useState<ExportJob[]>(INITIAL_EXPORT_JOBS);
@@ -81,6 +84,77 @@ export default function App() {
     ? tenants.find((t) => t.id === currentUser.tenantId) ?? tenants[0]
     : null;
 
+  const hydrateFromBackend = useCallback(async (activeUser: WorkspaceUser, activeTenant?: TenantWorkspace) => {
+    if (activeTenant) {
+      setTenants((prev) => prev.map((t) => (t.id === activeTenant.id ? activeTenant : t)));
+    }
+    try {
+      const jobs: Promise<void>[] = [];
+      if (activeUser.canViewEmployeeDetails) {
+        jobs.push(
+          apiClient.listEmployees({ department: activeUser.departmentScope ?? 'All' }).then((res) => {
+            setEmployees((prev) => [
+              ...res.employees,
+              ...prev.filter((e) => e.tenantId !== activeUser.tenantId),
+            ]);
+          })
+        );
+      }
+      if (activeUser.canImportData) {
+        jobs.push(
+          apiClient.listImports().then((res) => {
+            setImportJobs(res.jobs);
+          })
+        );
+      }
+      if (activeUser.canExportReports) {
+        jobs.push(
+          apiClient.listPresets().then((res) => setPresets(res.presets)),
+          apiClient.listExports().then((res) => setExportJobs(res.exports))
+        );
+      }
+      if (activeUser.canManageWorkspace) {
+        jobs.push(
+          apiClient.listUsers().then((res) => {
+            setUsers((prev) => [
+              ...res.users,
+              ...prev.filter((u) => u.tenantId !== activeUser.tenantId),
+            ]);
+          }),
+          apiClient.listAuditEvents().then((res) => setAuditEvents(res.auditEvents))
+        );
+      }
+      await Promise.allSettled(jobs);
+    } catch {
+      // Fallback gracefully when backend server is not running
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const existingToken = getStoredToken();
+        if (existingToken) {
+          const me = await apiClient.me();
+          if (cancelled) return;
+          setCurrentUserId(me.user.id);
+          await hydrateFromBackend(me.user, me.tenant);
+          return;
+        }
+        const demo = await apiClient.demoLogin('usr_ananya');
+        if (cancelled) return;
+        setCurrentUserId(demo.user.id);
+        await hydrateFromBackend(demo.user, demo.tenant);
+      } catch {
+        // Offline / static preview mode uses local seed state
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateFromBackend]);
+
   const appendAudit = (
     actor: WorkspaceUser,
     action: string,
@@ -104,7 +178,17 @@ export default function App() {
     ]);
   };
 
-  const handleAuthenticate = (user: WorkspaceUser, method: string) => {
+  const handleAuthenticate = async (user: WorkspaceUser, method: string) => {
+    if (method === 'sso-demo') {
+      try {
+        const res = await apiClient.demoLogin(user.id);
+        await hydrateFromBackend(res.user, res.tenant);
+      } catch {
+        // Offline fallback
+      }
+    } else {
+      await hydrateFromBackend(user);
+    }
     setCurrentUserId(user.id);
     setSessionExpiredNotice(false);
     setTenantBlockBanner(null);
@@ -117,16 +201,19 @@ export default function App() {
     appendAudit(user, 'auth_login_success', 'Workspace Session', 'Allowed', `Authenticated via ${method}.`);
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     if (currentUser) {
       appendAudit(currentUser, 'auth_signout', 'Workspace Session', 'Completed', 'User signed out securely.');
     }
+    await apiClient.logout().catch(() => {
+      setStoredToken(null);
+    });
     setCurrentUserId(null);
     setSessionExpiredNotice(false);
     setDrawerMetric(null);
   };
 
-  const handleSimulateSessionExpiry = () => {
+  const handleSimulateSessionExpiry = async () => {
     if (currentUser) {
       appendAudit(
         currentUser,
@@ -136,12 +223,21 @@ export default function App() {
         'Inactive session terminated per workspace policy (FR-AUTH-03).'
       );
     }
+    await apiClient.logout().catch(() => {
+      setStoredToken(null);
+    });
     setCurrentUserId(null);
     setSessionExpiredNotice(true);
     setDrawerMetric(null);
   };
 
-  const handleSwitchUser = (targetUser: WorkspaceUser) => {
+  const handleSwitchUser = async (targetUser: WorkspaceUser) => {
+    try {
+      const res = await apiClient.demoLogin(targetUser.id);
+      await hydrateFromBackend(res.user, res.tenant);
+    } catch {
+      // Offline fallback
+    }
     setCurrentUserId(targetUser.id);
     setTenantBlockBanner(null);
     setFilters((prev) => ({
@@ -157,9 +253,20 @@ export default function App() {
     );
   };
 
-  const handleSwitchTenantAttempt = (targetTenantId: string) => {
+  const handleSwitchTenantAttempt = async (targetTenantId: string) => {
     if (!currentUser || !currentTenant) return;
     const targetTenant = tenants.find((t) => t.id === targetTenantId);
+    try {
+      await apiClient.probeCrossTenant(targetTenantId);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'TENANT_ISOLATION_VIOLATION') {
+        setTenantBlockBanner(err.message);
+        if (currentUser.canManageWorkspace) {
+          apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+        }
+        return;
+      }
+    }
     // FR-ORG-01: Strictly reject cross-tenant data access
     setTenantBlockBanner(
       `Access denied: User "${currentUser.name}" belongs to "${currentTenant.name}" and cannot read "${targetTenant?.name ?? targetTenantId}" data. Cross-tenant boundary enforced.`
@@ -307,7 +414,14 @@ export default function App() {
           presets={presets}
           exportJobs={exportJobs}
           simulationMode={simulationMode}
-          onSavePreset={(preset) => {
+          onSavePreset={async (preset) => {
+            try {
+              const res = await apiClient.createPreset(preset);
+              setPresets((prev) => [res.preset, ...prev]);
+              return;
+            } catch {
+              // Offline fallback
+            }
             setPresets((prev) => [
               {
                 ...preset,
@@ -317,10 +431,37 @@ export default function App() {
               ...prev,
             ]);
           }}
-          onDeletePreset={(id) => {
+          onDeletePreset={async (id) => {
             setPresets((prev) => prev.filter((p) => p.id !== id));
+            apiClient.deletePreset(id).catch(() => {});
           }}
-          onRequestExport={(job) => {
+          onRequestExport={async (job) => {
+            try {
+              const moduleMap: Record<string, ScreenId> = {
+                'HR Dashboard Summary': 'dashboard',
+                'Employee Analytics': 'employees',
+                'Attendance Analytics': 'attendance',
+                'Performance Analytics': 'performance',
+                'Attrition Analytics': 'attrition',
+                'Salary Analytics': 'salary',
+              };
+              const res = await apiClient.requestExport({
+                module: moduleMap[job.moduleLabel] ?? 'employees',
+                periodId: filters.periodId,
+                department:
+                  job.departmentScope === 'All Departments' ? 'All' : job.departmentScope,
+                format: job.format,
+                includeSalary: job.moduleLabel === 'Salary Analytics',
+                simulateTimeout: job.status === 'Failed',
+              });
+              setExportJobs((prev) => [res.exportJob, ...prev]);
+              if (currentUser.canManageWorkspace) {
+                apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+              }
+              return res.exportJob;
+            } catch {
+              // Offline fallback
+            }
             const newId = `exp_${Date.now().toString().slice(-4)}`;
             setExportJobs((prev) => [
               {
@@ -338,7 +479,17 @@ export default function App() {
               `Scope: ${job.departmentScope} · ${job.periodLabel}.`
             );
           }}
-          onRetryExport={(jobId) => {
+          onRetryExport={async (jobId) => {
+            try {
+              const res = await apiClient.retryExport(jobId);
+              setExportJobs((prev) => prev.map((j) => (j.id === jobId ? res.exportJob : j)));
+              if (currentUser.canManageWorkspace) {
+                apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+              }
+              return;
+            } catch {
+              // Offline fallback
+            }
             setExportJobs((prev) =>
               prev.map((j) =>
                 j.id === jobId
@@ -396,7 +547,16 @@ export default function App() {
               `Submitted: ${job.submittedRows}, Accepted: ${job.acceptedRows}, Rejected: ${job.rejectedRows}.`
             );
           }}
-          onResolveIssueAndPublish={(jobId, issueRow) => {
+          onResolveIssueAndPublish={async (jobId, issueRow) => {
+            if (issueRow !== undefined) {
+              try {
+                const res = await apiClient.resolveImportIssue(jobId, issueRow);
+                setImportJobs((prev) => prev.map((j) => (j.id === jobId ? res.job : j)));
+                return;
+              } catch {
+                // Offline fallback
+              }
+            }
             setImportJobs((prev) =>
               prev.map((j) => {
                 if (j.id !== jobId) return j;
@@ -433,7 +593,26 @@ export default function App() {
           currentUser={currentUser}
           users={users}
           auditEvents={auditEvents}
-          onInviteUser={({ name, email, role, departmentScope, hasSalaryPermission }) => {
+          onInviteUser={async ({ name, email, role, departmentScope, hasSalaryPermission }) => {
+            try {
+              const res = await apiClient.inviteUser({
+                name,
+                email,
+                role,
+                departmentScope,
+                hasSalaryPermission,
+              });
+              setUsers((prev) => [...prev, res.user]);
+              apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+              return {
+                ok: true,
+                message: `Invitation dispatched to ${email} with ${role} permissions.`,
+              };
+            } catch (err) {
+              if (err instanceof ApiClientError && err.status !== 502 && err.status !== 504) {
+                return { ok: false, message: err.message };
+              }
+            }
             const exists = users.some(
               (u) =>
                 u.tenantId === currentTenant.id &&
@@ -479,8 +658,16 @@ export default function App() {
               message: `Invitation dispatched to ${email} with ${role} permissions.`,
             };
           }}
-          onUpdateUserPermissions={(userId, updates) => {
+          onUpdateUserPermissions={async (userId, updates) => {
             const target = users.find((u) => u.id === userId);
+            try {
+              const res = await apiClient.updateUserPermissions(userId, updates);
+              setUsers((prev) => prev.map((u) => (u.id === userId ? res.user : u)));
+              apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+              return;
+            } catch {
+              // Offline fallback
+            }
             setUsers((prev) =>
               prev.map((u) => (u.id === userId ? { ...u, ...updates } : u))
             );
@@ -494,10 +681,18 @@ export default function App() {
               );
             }
           }}
-          onToggleUserStatus={(userId) => {
+          onToggleUserStatus={async (userId) => {
             const target = users.find((u) => u.id === userId);
             if (!target) return;
             const nextStatus = target.status === 'Deactivated' ? 'Active' : 'Deactivated';
+            try {
+              const res = await apiClient.updateUserStatus(userId, nextStatus);
+              setUsers((prev) => prev.map((u) => (u.id === userId ? res.user : u)));
+              apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+              return;
+            } catch {
+              // Offline fallback
+            }
             setUsers((prev) =>
               prev.map((u) => (u.id === userId ? { ...u, status: nextStatus } : u))
             );
@@ -525,7 +720,16 @@ export default function App() {
         <WorkspaceSetupScreen
           tenant={currentTenant}
           currentUser={currentUser}
-          onToggleStep={(stepId) => {
+          onToggleStep={async (stepId) => {
+            try {
+              const res = await apiClient.toggleSetupStep(stepId);
+              setTenants((prev) =>
+                prev.map((t) => (t.id === currentTenant.id ? res.tenant : t))
+              );
+              return;
+            } catch {
+              // Offline fallback
+            }
             setTenants((prev) =>
               prev.map((t) =>
                 t.id === currentTenant.id
@@ -550,7 +754,17 @@ export default function App() {
           activeUserCount={
             users.filter((u) => u.tenantId === currentTenant.id && u.status === 'Active').length
           }
-          onChangeSubscriptionStatus={(status: SubscriptionStatus) => {
+          onChangeSubscriptionStatus={async (status: SubscriptionStatus) => {
+            try {
+              const res = await apiClient.updateSubscription(status);
+              setTenants((prev) =>
+                prev.map((t) => (t.id === currentTenant.id ? res.tenant : t))
+              );
+              apiClient.listAuditEvents().then((r) => setAuditEvents(r.auditEvents)).catch(() => {});
+              return;
+            } catch {
+              // Offline fallback
+            }
             setTenants((prev) =>
               prev.map((t) =>
                 t.id === currentTenant.id ? { ...t, subscriptionStatus: status } : t

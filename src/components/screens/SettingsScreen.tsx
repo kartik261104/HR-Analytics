@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, Layers, CreditCard, CheckCircle2 } from 'lucide-react';
+import { apiClient } from '../../api/client';
 import {
   ScreenId,
   SubscriptionStatus,
@@ -38,8 +39,17 @@ export function SettingsScreen({
     );
   }
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    try {
+      await apiClient.updateSettings({
+        sessionTimeoutMins: Number(sessionTimeoutMins),
+        partialImportPolicy,
+        suppressionMinGroup: Number(suppressionMinGroup),
+      });
+    } catch {
+      // Fallback for offline preview
+    }
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
   };

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Lock, ShieldCheck, ArrowLeft, CheckCircle2, Building2 } from 'lucide-react';
+import { ApiClientError, apiClient } from '../../api/client';
 import { TenantWorkspace, WorkspaceUser } from '../../types/hr';
 
 export function SignInScreen({
@@ -21,27 +22,40 @@ export function SignInScreen({
   const [recoverySubmitted, setRecoverySubmitted] = useState(false);
   const [recoveryEmail, setRecoveryEmail] = useState('');
 
-  const handleSignInSubmit = (e: React.FormEvent) => {
+  const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     const trimmedEmail = email.trim().toLowerCase();
-    const matched = users.find(
-      (u) => u.email.toLowerCase() === trimmedEmail && u.status === 'Active'
-    );
 
-    if (!matched || password.length < 6) {
-      // FR-AUTH-01: Generic error message; never disclose whether account exists or is deactivated
-      setErrorMsg('Invalid email or password. Please verify your workspace credentials and try again.');
+    try {
+      const result = await apiClient.login(trimmedEmail, password);
+      onAuthenticate(result.user, 'password');
       return;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status !== 502 && err.status !== 504) {
+        setErrorMsg(err.message);
+        return;
+      }
+      // Fallback when backend server is not running locally
+      const matched = users.find(
+        (u) => u.email.toLowerCase() === trimmedEmail && u.status === 'Active'
+      );
+      if (!matched || password.length < 6) {
+        setErrorMsg('Invalid email or password. Please verify your workspace credentials and try again.');
+        return;
+      }
+      onAuthenticate(matched, 'password');
     }
-
-    onAuthenticate(matched, 'password');
   };
 
-  const handleRecoverySubmit = (e: React.FormEvent) => {
+  const handleRecoverySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recoveryEmail.trim()) return;
-    // FR-AUTH-04: Do not disclose unknown account existence
+    try {
+      await apiClient.requestRecovery(recoveryEmail.trim());
+    } catch {
+      // Uniform non-disclosing recovery UX
+    }
     setRecoverySubmitted(true);
   };
 
